@@ -1,0 +1,25 @@
+{
+  "$schema": "https://schemas.wp.org/trunk/block.json",
+  "apiVersion": 3,
+  "name": "medianest-upload-manager/file-browser",
+  "version": "2.0.0",
+  "title": "MediaNest File Browser",
+  "category": "media",
+  "icon": "portfolio",
+  "description": "Display files from the MediaNest staging folder.",
+  "textdomain": "medianest-upload-manager",
+  "editorScript": "mediupma-block-editor",
+  "attributes": {
+    "folder": {
+      "type": "string",
+      "default": ""
+    },
+    "title": {
+      "type": "string",
+      "default": "MediaNest Files"
+    }
+  },
+  "supports": {
+    "html": false
+  }
+}

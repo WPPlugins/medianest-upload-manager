@@ -13,18 +13,45 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 final class File_Validator {
 	/**
-	 * Allowed MIME map for wp_check_filetype().
+	 * Full MIME map for all supported types.
 	 *
 	 * @return array<string, string>
 	 */
-	public static function allowed_mimes() {
+	public static function all_mimes() {
 		return array(
 			'jpg|jpeg|jpe' => 'image/jpeg',
 			'png'          => 'image/png',
 			'gif'          => 'image/gif',
 			'webp'         => 'image/webp',
 			'pdf'          => 'application/pdf',
+			'mp4|m4v'      => 'video/mp4',
+			'webm'         => 'video/webm',
+			'mp3'          => 'audio/mpeg',
+			'wav'          => 'audio/wav',
 		);
+	}
+
+	/**
+	 * Allowed MIME map filtered by settings.
+	 *
+	 * @return array<string, string>
+	 */
+	public static function allowed_mimes() {
+		$all      = self::all_mimes();
+		$allowed  = self::allowed_extensions();
+		$filtered = array();
+
+		foreach ( $all as $ext_group => $mime ) {
+			$parts = explode( '|', $ext_group );
+			foreach ( $parts as $ext ) {
+				if ( in_array( $ext, $allowed, true ) ) {
+					$filtered[ $ext_group ] = $mime;
+					break;
+				}
+			}
+		}
+
+		return $filtered;
 	}
 
 	/**
@@ -33,7 +60,24 @@ final class File_Validator {
 	 * @return string[]
 	 */
 	public static function allowed_extensions() {
-		return array( 'jpg', 'jpeg', 'jpe', 'png', 'gif', 'webp', 'pdf' );
+		$defaults = array( 'jpg', 'jpeg', 'jpe', 'png', 'gif', 'webp', 'pdf' );
+		$from_settings = Settings::get( 'allowed_extensions', $defaults );
+		if ( ! is_array( $from_settings ) || empty( $from_settings ) ) {
+			$from_settings = $defaults;
+		}
+
+		$exts = array_values(
+			array_unique(
+				array_map(
+					static function ( $ext ) {
+						return strtolower( sanitize_key( (string) $ext ) );
+					},
+					$from_settings
+				)
+			)
+		);
+
+		return Hooks::allowed_extensions( $exts );
 	}
 
 	/**
@@ -48,16 +92,15 @@ final class File_Validator {
 		if ( '' === $filename ) {
 			return new \WP_Error(
 				'mediupma_invalid_file_type',
-				__( 'Invalid file name.', 'medianest-upload-manager' )
+				self::type_error_message()
 			);
 		}
 
-		// Reject multiple extensions (e.g. file.php.jpg).
 		$name_without_ext = pathinfo( $filename, PATHINFO_FILENAME );
 		if ( is_string( $name_without_ext ) && false !== strpos( $name_without_ext, '.' ) ) {
 			return new \WP_Error(
 				'mediupma_invalid_file_type',
-				__( 'File type not allowed. Only images (JPG, PNG, GIF, WebP) and PDF are permitted.', 'medianest-upload-manager' )
+				self::type_error_message()
 			);
 		}
 
@@ -66,7 +109,7 @@ final class File_Validator {
 		if ( empty( $filetype['ext'] ) || empty( $filetype['type'] ) ) {
 			return new \WP_Error(
 				'mediupma_invalid_file_type',
-				__( 'File type not allowed. Only images (JPG, PNG, GIF, WebP) and PDF are permitted.', 'medianest-upload-manager' )
+				self::type_error_message()
 			);
 		}
 
@@ -89,10 +132,8 @@ final class File_Validator {
 	/**
 	 * Validate upload temp/final file using the intended filename for extension checks.
 	 *
-	 * Use when the on-disk path differs (e.g. chunked uploads write to *.part).
-	 *
-	 * @param string $abs_path        Absolute path to file on disk.
-	 * @param string $intended_name   Intended final filename (e.g. photo.png).
+	 * @param string $abs_path      Absolute path to file on disk.
+	 * @param string $intended_name Intended final filename.
 	 * @return array{ext: string, type: string}|\WP_Error
 	 */
 	public static function validate_upload( $abs_path, $intended_name ) {
@@ -117,6 +158,20 @@ final class File_Validator {
 	}
 
 	/**
+	 * Generic type error message.
+	 *
+	 * @return string
+	 */
+	private static function type_error_message() {
+		$exts = implode( ', ', self::allowed_extensions() );
+		return sprintf(
+			/* translators: %s: comma-separated extensions */
+			__( 'File type not allowed. Allowed extensions: %s', 'medianest-upload-manager' ),
+			$exts
+		);
+	}
+
+	/**
 	 * Verify file content matches declared MIME type.
 	 *
 	 * @param string $abs_path Absolute file path.
@@ -132,9 +187,13 @@ final class File_Validator {
 			return self::validate_pdf_contents( $abs_path );
 		}
 
+		if ( 0 === strpos( $mime, 'video/' ) || 0 === strpos( $mime, 'audio/' ) ) {
+			return self::validate_media_contents( $abs_path, $mime );
+		}
+
 		return new \WP_Error(
 			'mediupma_invalid_file_type',
-			__( 'File type not allowed. Only images (JPG, PNG, GIF, WebP) and PDF are permitted.', 'medianest-upload-manager' )
+			self::type_error_message()
 		);
 	}
 
@@ -174,10 +233,7 @@ final class File_Validator {
 	private static function validate_pdf_contents( $abs_path ) {
 		$handle = fopen( $abs_path, 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
 		if ( false === $handle ) {
-			return new \WP_Error(
-				'mediupma_invalid_file',
-				__( 'Could not read uploaded file.', 'medianest-upload-manager' )
-			);
+			return new \WP_Error( 'mediupma_invalid_file', __( 'Could not read uploaded file.', 'medianest-upload-manager' ) );
 		}
 
 		$header = fread( $handle, 5 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
@@ -191,5 +247,52 @@ final class File_Validator {
 		}
 
 		return true;
+	}
+
+	/**
+	 * Basic validation for audio/video files.
+	 *
+	 * @param string $abs_path Absolute file path.
+	 * @param string $mime     Expected MIME.
+	 * @return true|\WP_Error
+	 */
+	private static function validate_media_contents( $abs_path, $mime ) {
+		$detected = wp_check_filetype( basename( $abs_path ), array( basename( $abs_path ) => $mime ) );
+		if ( empty( $detected['type'] ) ) {
+			$filetype = wp_check_filetype( $abs_path, self::allowed_mimes() );
+			if ( empty( $filetype['type'] ) || $filetype['type'] !== $mime ) {
+				return new \WP_Error(
+					'mediupma_invalid_file_content',
+					__( 'File content does not match an allowed media type.', 'medianest-upload-manager' )
+				);
+			}
+		}
+
+		$size = filesize( $abs_path );
+		if ( false === $size || $size <= 0 ) {
+			return new \WP_Error( 'mediupma_invalid_file', __( 'File is empty or unreadable.', 'medianest-upload-manager' ) );
+		}
+
+		return true;
+	}
+
+	/**
+	 * Check if file is previewable as image.
+	 *
+	 * @param string $mime MIME type.
+	 * @return bool
+	 */
+	public static function is_previewable_image( $mime ) {
+		return is_string( $mime ) && 0 === strpos( $mime, 'image/' );
+	}
+
+	/**
+	 * Check if file is previewable as PDF.
+	 *
+	 * @param string $mime MIME type.
+	 * @return bool
+	 */
+	public static function is_previewable_pdf( $mime ) {
+		return 'application/pdf' === $mime;
 	}
 }

@@ -20,11 +20,11 @@ final class Tree {
 	private static $instance = null;
 
 	/**
-	 * Capability.
+	 * Cached import map.
 	 *
-	 * @var string
+	 * @var array<string, array<string, mixed>>|null
 	 */
-	const CAPABILITY = 'upload_files';
+	private static $import_map = null;
 
 	/**
 	 * Get instance.
@@ -48,10 +48,7 @@ final class Tree {
 	 * @return void
 	 */
 	public function ajax_list_tree() {
-		if ( ! current_user_can( self::CAPABILITY ) ) {
-			wp_send_json_error( array( 'message' => __( 'Permission denied.', 'medianest-upload-manager' ) ), 403 );
-		}
-
+		Capabilities::require_ajax( 'view' );
 		check_ajax_referer( Admin::NONCE_ACTION, 'nonce' );
 
 		$base = Paths::base_dir();
@@ -59,23 +56,20 @@ final class Tree {
 			wp_send_json_error( array( 'message' => $base->get_error_message() ), 500 );
 		}
 
-		$tree = $this->scan_dir_to_tree( $base, $base );
+		self::$import_map = null;
+		$tree             = self::build_tree( $base, $base );
 
-		wp_send_json_success(
-			array(
-				'tree' => $tree,
-			)
-		);
+		wp_send_json_success( array( 'tree' => $tree ) );
 	}
 
 	/**
-	 * Scan directory to a nested array tree.
+	 * Build directory tree array.
 	 *
-	 * @param string $dir Current absolute dir.
+	 * @param string $dir  Current absolute dir.
 	 * @param string $base Base absolute dir.
-	 * @return array
+	 * @return array<int, array<string, mixed>>
 	 */
-	private function scan_dir_to_tree( $dir, $base ) {
+	public static function build_tree( $dir, $base ) {
 		$items = array();
 
 		$entries = @scandir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
@@ -88,33 +82,41 @@ final class Tree {
 				continue;
 			}
 
-			$abs = trailingslashit( $dir ) . $entry;
-			$abs = wp_normalize_path( $abs );
+			$abs = wp_normalize_path( trailingslashit( $dir ) . $entry );
 
-			// Skip temp chunks and hardening files from the browser UI.
 			if ( is_file( $abs ) && ( preg_match( '/\.part$/', $abs ) || in_array( $entry, array( 'index.php', '.htaccess' ), true ) ) ) {
 				continue;
 			}
 
 			if ( is_dir( $abs ) ) {
-				$items[] = array(
+				$relative = ltrim( str_replace( wp_normalize_path( trailingslashit( $base ) ), '', $abs ), '/' );
+				$items[]  = array(
 					'type'     => 'folder',
 					'name'     => $entry,
-					'children' => $this->scan_dir_to_tree( $abs, $base ),
+					'relative' => $relative,
+					'children' => self::build_tree( $abs, $base ),
 				);
 			} elseif ( is_file( $abs ) ) {
 				$relative = ltrim( str_replace( wp_normalize_path( trailingslashit( $base ) ), '', $abs ), '/' );
-				$items[]  = array(
-					'type'     => 'file',
-					'name'     => $entry,
-					'relative' => $relative,
-					'size'     => filesize( $abs ),
-					'mtime'    => filemtime( $abs ),
+				$filetype = wp_check_filetype( $entry, File_Validator::allowed_mimes() );
+				$url      = Paths::url_from_relative( $relative );
+				$import   = self::get_import_status( $relative );
+
+				$items[] = array(
+					'type'         => 'file',
+					'name'         => $entry,
+					'relative'     => $relative,
+					'size'         => filesize( $abs ),
+					'mtime'        => filemtime( $abs ),
+					'mime'         => $filetype['type'] ?? '',
+					'url'          => is_wp_error( $url ) ? '' : $url,
+					'imported'     => ! empty( $import ),
+					'attachmentId' => $import['attachmentId'] ?? 0,
+					'editLink'     => $import['editLink'] ?? '',
 				);
 			}
 		}
 
-		// Sort: folders first, then files; alphabetical.
 		usort(
 			$items,
 			static function ( $a, $b ) {
@@ -126,5 +128,79 @@ final class Tree {
 		);
 
 		return $items;
+	}
+
+	/**
+	 * Collect all file relatives from a tree node recursively.
+	 *
+	 * @param array<string, mixed> $node Tree node.
+	 * @return string[]
+	 */
+	public static function collect_files_from_node( $node ) {
+		$files = array();
+		if ( ! is_array( $node ) ) {
+			return $files;
+		}
+
+		if ( isset( $node['type'] ) && 'file' === $node['type'] && ! empty( $node['relative'] ) ) {
+			$files[] = (string) $node['relative'];
+		}
+
+		if ( ! empty( $node['children'] ) && is_array( $node['children'] ) ) {
+			foreach ( $node['children'] as $child ) {
+				$files = array_merge( $files, self::collect_files_from_node( $child ) );
+			}
+		}
+
+		return $files;
+	}
+
+	/**
+	 * Get import status for a relative path.
+	 *
+	 * @param string $relative Relative path.
+	 * @return array<string, mixed>
+	 */
+	public static function get_import_status( $relative ) {
+		$map = self::import_map();
+		return $map[ $relative ] ?? array();
+	}
+
+	/**
+	 * Build map of imported files.
+	 *
+	 * @return array<string, array<string, mixed>>
+	 */
+	private static function import_map() {
+		if ( null !== self::$import_map ) {
+			return self::$import_map;
+		}
+
+		self::$import_map = array();
+
+		$query = new \WP_Query(
+			array(
+				'post_type'      => 'attachment',
+				'post_status'    => 'inherit',
+				'posts_per_page' => 500,
+				'fields'         => 'ids',
+				'meta_key'       => Paths::SOURCE_META_KEY,
+			)
+		);
+
+		foreach ( $query->posts as $attachment_id ) {
+			$source = get_post_meta( (int) $attachment_id, Paths::SOURCE_META_KEY, true );
+			if ( ! is_string( $source ) || '' === $source ) {
+				continue;
+			}
+
+			$edit_link = get_edit_post_link( (int) $attachment_id, 'raw' );
+			self::$import_map[ $source ] = array(
+				'attachmentId' => (int) $attachment_id,
+				'editLink'     => is_string( $edit_link ) ? esc_url_raw( $edit_link ) : '',
+			);
+		}
+
+		return self::$import_map;
 	}
 }
