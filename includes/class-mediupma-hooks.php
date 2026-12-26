@@ -148,12 +148,19 @@ final class Hooks {
 			return;
 		}
 
-		wp_remote_post(
+		$url = self::sanitize_webhook_url( $url );
+		if ( '' === $url ) {
+			return;
+		}
+
+		wp_safe_remote_post(
 			$url,
 			array(
-				'timeout' => 5,
-				'headers' => array( 'Content-Type' => 'application/json' ),
-				'body'    => wp_json_encode(
+				'timeout'            => 5,
+				'redirection'        => 0,
+				'reject_unsafe_urls' => true,
+				'headers'            => array( 'Content-Type' => 'application/json' ),
+				'body'               => wp_json_encode(
 					array(
 						'event'     => $event,
 						'data'      => $data,
@@ -163,5 +170,56 @@ final class Hooks {
 				),
 			)
 		);
+	}
+
+	/**
+	 * Allow only public HTTP(S) webhook URLs.
+	 *
+	 * @param string $url Raw URL.
+	 * @return string Safe URL or empty string.
+	 */
+	public static function sanitize_webhook_url( $url ) {
+		$url = esc_url_raw( (string) $url );
+		if ( '' === $url ) {
+			return '';
+		}
+
+		$validated = wp_http_validate_url( $url );
+		if ( ! is_string( $validated ) || '' === $validated ) {
+			return '';
+		}
+
+		$parts = wp_parse_url( $validated );
+		if ( ! is_array( $parts ) || empty( $parts['scheme'] ) || empty( $parts['host'] ) ) {
+			return '';
+		}
+
+		$scheme = strtolower( (string) $parts['scheme'] );
+		if ( ! in_array( $scheme, array( 'http', 'https' ), true ) ) {
+			return '';
+		}
+
+		$host = strtolower( (string) $parts['host'] );
+		if ( in_array( $host, array( 'localhost', '127.0.0.1', '::1' ), true ) ) {
+			return '';
+		}
+
+		$ips = array();
+		if ( filter_var( $host, FILTER_VALIDATE_IP ) ) {
+			$ips[] = $host;
+		} else {
+			$resolved = gethostbynamel( $host );
+			if ( is_array( $resolved ) ) {
+				$ips = $resolved;
+			}
+		}
+
+		foreach ( $ips as $ip ) {
+			if ( ! filter_var( $ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE ) ) {
+				return '';
+			}
+		}
+
+		return $validated;
 	}
 }

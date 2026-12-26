@@ -62,13 +62,14 @@ final class File_Manager {
 
 		if ( is_dir( $abs ) ) {
 			$entries = @scandir( $abs ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-			$entries = is_array( $entries ) ? array_diff( $entries, array( '.', '..', 'index.php', '.htaccess' ) ) : array();
+			$entries = is_array( $entries ) ? array_diff( $entries, array( '.', '..', 'index.php', '.htaccess', 'web.config' ) ) : array();
 			if ( ! empty( $entries ) ) {
 				return new \WP_Error( 'mediupma_not_empty', __( 'Folder is not empty.', 'medianest-upload-manager' ) );
 			}
-			$ok = wp_delete_file( trailingslashit( $abs ) . 'index.php' ) || true;
-			$ok = rmdir( $abs ) || $ok;
-			if ( ! $ok ) {
+			wp_delete_file( trailingslashit( $abs ) . 'index.php' );
+			wp_delete_file( trailingslashit( $abs ) . '.htaccess' );
+			wp_delete_file( trailingslashit( $abs ) . 'web.config' );
+			if ( ! Paths::remove_directory( $abs ) ) {
 				return new \WP_Error( 'mediupma_delete_failed', __( 'Failed to delete folder.', 'medianest-upload-manager' ) );
 			}
 		} else {

@@ -2,9 +2,9 @@
 Contributors: dilip2615, rafikwp, dixitpujara
 Tags: media, upload, files, directory, import
 Requires at least: 6.7
-Tested up to: 7.0
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.0.0
+Stable tag: 2.0.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -163,6 +163,20 @@ Use add_action on mediupma_after_import with 3 parameters: attachment ID, relati
 
 == Changelog ==
 
+= 2.0.1 =
+* Security: staging files are stored privately and served only to authorized users.
+* Security: role settings are enforced without upload_files/delete_posts bypass.
+* Security: frontend shortcode folder is enforced on the server.
+* Security: chunked uploads are bound to the current user session.
+* Security: stronger PDF and audio/video content checks.
+* Security: webhook requests cannot target private or local URLs.
+* Security: frontend upload filenames are escaped in the browser.
+* Fixed Plugin Check errors: use WP_Filesystem for directory removal and uploaded file moves.
+* Sanitized bulk import request data.
+* Removed discouraged load_plugin_textdomain() call; WordPress loads translations automatically.
+* Cached imported-file status to avoid repeated meta queries.
+* Updated Tested up to 7.2.
+
 = 2.0.0 =
 * Added file management: delete, rename, and move files from the directory browser.
 * Added bulk import, folder import, and import status tracking in the tree view.
@@ -184,6 +198,9 @@ Use add_action on mediupma_after_import with 3 parameters: attachment ID, relati
 * Initial release.
 
 == Upgrade Notice ==
+
+= 2.0.1 =
+Security updates for staging file access, permissions, uploads, and webhooks, plus Plugin Check and WordPress.org compatibility fixes.
 
 = 2.0.0 =
 Major update: file management, settings, bulk import, REST API, activity log, Gutenberg block, frontend shortcode, and developer hooks.

@@ -38,7 +38,7 @@ final class Admin {
 	 *
 	 * @var string
 	 */
-	const CAPABILITY = 'upload_files';
+	const CAPABILITY = 'mediupma_access';
 
 	/**
 	 * Get instance.

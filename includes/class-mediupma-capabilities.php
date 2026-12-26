@@ -20,6 +20,13 @@ final class Capabilities {
 	const CAP_MANAGE = 'manage_medianest_uploads';
 
 	/**
+	 * Capability used to show the admin menu.
+	 *
+	 * @var string
+	 */
+	const CAP_ACCESS = 'mediupma_access';
+
+	/**
 	 * Register custom capability on admin roles.
 	 *
 	 * @return void
@@ -29,10 +36,52 @@ final class Capabilities {
 		if ( $admin && ! $admin->has_cap( self::CAP_MANAGE ) ) {
 			$admin->add_cap( self::CAP_MANAGE );
 		}
+		if ( $admin && ! $admin->has_cap( self::CAP_ACCESS ) ) {
+			$admin->add_cap( self::CAP_ACCESS );
+		}
+	}
+
+	/**
+	 * Keep the menu capability in sync with role settings.
+	 *
+	 * @return void
+	 */
+	public static function sync_access_caps() {
+		if ( ! function_exists( 'wp_roles' ) ) {
+			return;
+		}
+
+		$roles = wp_roles();
+		if ( ! $roles ) {
+			return;
+		}
+
+		$upload = Settings::get( 'roles_upload', array() );
+		$import = Settings::get( 'roles_import', array() );
+		$upload = is_array( $upload ) ? $upload : array();
+		$import = is_array( $import ) ? $import : array();
+		$allow  = array_unique( array_merge( $upload, $import, array( 'administrator' ) ) );
+
+		foreach ( array_keys( $roles->roles ) as $role_name ) {
+			$role = get_role( $role_name );
+			if ( ! $role ) {
+				continue;
+			}
+
+			if ( in_array( $role_name, $allow, true ) ) {
+				$role->add_cap( self::CAP_ACCESS );
+			} else {
+				$role->remove_cap( self::CAP_ACCESS );
+			}
+		}
+
+		self::register();
 	}
 
 	/**
 	 * Check if user can perform an action.
+	 *
+	 * Role settings are authoritative. Administrators always retain access.
 	 *
 	 * @param string   $action  Action: upload, import, delete, manage, view.
 	 * @param int|null $user_id User ID.
@@ -46,24 +95,28 @@ final class Capabilities {
 
 		$can = false;
 
-		switch ( $action ) {
-			case 'manage':
-				$can = user_can( $user_id, 'manage_options' ) || user_can( $user_id, self::CAP_MANAGE );
-				break;
-			case 'upload':
-				$can = self::user_has_role_setting( $user_id, 'roles_upload' ) || user_can( $user_id, 'upload_files' );
-				break;
-			case 'import':
-				$can = self::user_has_role_setting( $user_id, 'roles_import' ) || user_can( $user_id, 'upload_files' );
-				break;
-			case 'delete':
-				$can = self::user_has_role_setting( $user_id, 'roles_delete' ) || user_can( $user_id, 'delete_posts' );
-				break;
-			case 'view':
-				$can = self::can( 'upload', $user_id ) || self::can( 'import', $user_id );
-				break;
-			default:
-				$can = user_can( $user_id, 'upload_files' );
+		if ( user_can( $user_id, 'manage_options' ) || user_can( $user_id, self::CAP_MANAGE ) ) {
+			$can = true;
+		} else {
+			switch ( $action ) {
+				case 'manage':
+					$can = false;
+					break;
+				case 'upload':
+					$can = self::user_has_role_setting( $user_id, 'roles_upload' );
+					break;
+				case 'import':
+					$can = self::user_has_role_setting( $user_id, 'roles_import' );
+					break;
+				case 'delete':
+					$can = self::user_has_role_setting( $user_id, 'roles_delete' );
+					break;
+				case 'view':
+					$can = self::user_has_role_setting( $user_id, 'roles_upload' ) || self::user_has_role_setting( $user_id, 'roles_import' );
+					break;
+				default:
+					$can = false;
+			}
 		}
 
 		/**

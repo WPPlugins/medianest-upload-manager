@@ -27,6 +27,13 @@ final class Tree {
 	private static $import_map = null;
 
 	/**
+	 * Option key for cached import map.
+	 *
+	 * @var string
+	 */
+	const IMPORT_MAP_OPTION = 'mediupma_import_map';
+
+	/**
 	 * Get instance.
 	 *
 	 * @return Tree
@@ -84,7 +91,7 @@ final class Tree {
 
 			$abs = wp_normalize_path( trailingslashit( $dir ) . $entry );
 
-			if ( is_file( $abs ) && ( preg_match( '/\.part$/', $abs ) || in_array( $entry, array( 'index.php', '.htaccess' ), true ) ) ) {
+			if ( Paths::is_internal_name( $entry ) ) {
 				continue;
 			}
 
@@ -176,31 +183,101 @@ final class Tree {
 			return self::$import_map;
 		}
 
-		self::$import_map = array();
+		$cached = get_option( self::IMPORT_MAP_OPTION, null );
+		if ( is_array( $cached ) ) {
+			self::$import_map = self::normalize_import_map( $cached );
+			return self::$import_map;
+		}
 
-		$query = new \WP_Query(
+		self::$import_map = self::rebuild_import_map();
+		return self::$import_map;
+	}
+
+	/**
+	 * Remember an imported file so tree status does not need a meta query.
+	 *
+	 * @param string $relative      Relative path.
+	 * @param int    $attachment_id Attachment ID.
+	 * @return void
+	 */
+	public static function remember_import( $relative, $attachment_id ) {
+		$relative      = (string) $relative;
+		$attachment_id = (int) $attachment_id;
+		if ( '' === $relative || $attachment_id <= 0 ) {
+			return;
+		}
+
+		$map = self::import_map();
+		$edit_link = get_edit_post_link( $attachment_id, 'raw' );
+		$map[ $relative ] = array(
+			'attachmentId' => $attachment_id,
+			'editLink'     => is_string( $edit_link ) ? esc_url_raw( $edit_link ) : '',
+		);
+
+		self::$import_map = $map;
+		update_option( self::IMPORT_MAP_OPTION, $map, false );
+	}
+
+	/**
+	 * Normalize cached import map entries.
+	 *
+	 * @param array<string, mixed> $cached Cached map.
+	 * @return array<string, array<string, mixed>>
+	 */
+	private static function normalize_import_map( $cached ) {
+		$map = array();
+		foreach ( $cached as $relative => $entry ) {
+			if ( ! is_string( $relative ) || '' === $relative || ! is_array( $entry ) ) {
+				continue;
+			}
+			$attachment_id = isset( $entry['attachmentId'] ) ? (int) $entry['attachmentId'] : 0;
+			if ( $attachment_id <= 0 || 'attachment' !== get_post_type( $attachment_id ) ) {
+				continue;
+			}
+			$edit_link = get_edit_post_link( $attachment_id, 'raw' );
+			$map[ $relative ] = array(
+				'attachmentId' => $attachment_id,
+				'editLink'     => is_string( $edit_link ) ? esc_url_raw( $edit_link ) : '',
+			);
+		}
+		return $map;
+	}
+
+	/**
+	 * Rebuild import map from attachment meta for existing sites.
+	 *
+	 * @return array<string, array<string, mixed>>
+	 */
+	private static function rebuild_import_map() {
+		$map = array();
+
+		$attachment_ids = get_posts(
 			array(
-				'post_type'      => 'attachment',
-				'post_status'    => 'inherit',
-				'posts_per_page' => 500,
-				'fields'         => 'ids',
-				'meta_key'       => Paths::SOURCE_META_KEY,
+				'post_type'              => 'attachment',
+				'post_status'            => 'inherit',
+				'posts_per_page'         => 500,
+				'fields'                 => 'ids',
+				'no_found_rows'          => true,
+				'update_post_term_cache' => false,
+				// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- One-time rebuild; subsequent reads use the cached option.
+				'meta_key'               => Paths::SOURCE_META_KEY,
 			)
 		);
 
-		foreach ( $query->posts as $attachment_id ) {
+		foreach ( $attachment_ids as $attachment_id ) {
 			$source = get_post_meta( (int) $attachment_id, Paths::SOURCE_META_KEY, true );
 			if ( ! is_string( $source ) || '' === $source ) {
 				continue;
 			}
 
-			$edit_link = get_edit_post_link( (int) $attachment_id, 'raw' );
-			self::$import_map[ $source ] = array(
+			$edit_link      = get_edit_post_link( (int) $attachment_id, 'raw' );
+			$map[ $source ] = array(
 				'attachmentId' => (int) $attachment_id,
 				'editLink'     => is_string( $edit_link ) ? esc_url_raw( $edit_link ) : '',
 			);
 		}
 
-		return self::$import_map;
+		update_option( self::IMPORT_MAP_OPTION, $map, false );
+		return $map;
 	}
 }

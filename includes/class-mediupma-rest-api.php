@@ -82,9 +82,16 @@ final class Rest_API {
 			self::NAMESPACE,
 			'/files/(?P<path>.+)',
 			array(
-				'methods'             => \WP_REST_Server::DELETABLE,
-				'callback'            => array( $this, 'delete_file' ),
-				'permission_callback' => array( $this, 'can_delete' ),
+				array(
+					'methods'             => \WP_REST_Server::READABLE,
+					'callback'            => array( $this, 'download_file' ),
+					'permission_callback' => array( $this, 'can_view' ),
+				),
+				array(
+					'methods'             => \WP_REST_Server::DELETABLE,
+					'callback'            => array( $this, 'delete_file' ),
+					'permission_callback' => array( $this, 'can_delete' ),
+				),
 			)
 		);
 
@@ -167,6 +174,16 @@ final class Rest_API {
 
 		$results = Importer::import_bulk( $relatives );
 		return new \WP_REST_Response( $results, 200 );
+	}
+
+	/**
+	 * GET /files/{path}
+	 *
+	 * @param \WP_REST_Request $request Request.
+	 * @return void
+	 */
+	public function download_file( $request ) {
+		File_Server::output_file( (string) $request->get_param( 'path' ) );
 	}
 
 	/**

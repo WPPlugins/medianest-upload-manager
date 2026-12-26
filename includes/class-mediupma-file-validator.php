@@ -225,7 +225,7 @@ final class File_Validator {
 	}
 
 	/**
-	 * Validate PDF magic bytes.
+	 * Validate PDF header and trailer.
 	 *
 	 * @param string $abs_path Absolute file path.
 	 * @return true|\WP_Error
@@ -236,10 +236,34 @@ final class File_Validator {
 			return new \WP_Error( 'mediupma_invalid_file', __( 'Could not read uploaded file.', 'medianest-upload-manager' ) );
 		}
 
-		$header = fread( $handle, 5 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+		$header = fread( $handle, 8 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+		$size   = filesize( $abs_path );
+		$tail   = '';
+
+		if ( false !== $size && $size > 0 ) {
+			$seek = max( 0, (int) $size - 2048 );
+			fseek( $handle, $seek ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fseek
+			$tail = (string) fread( $handle, 2048 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+		}
+
 		fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
 
-		if ( ! is_string( $header ) || '%PDF-' !== $header ) {
+		if ( ! is_string( $header ) || 0 !== strpos( $header, '%PDF-' ) ) {
+			return new \WP_Error(
+				'mediupma_invalid_file_content',
+				__( 'File content does not match a valid PDF.', 'medianest-upload-manager' )
+			);
+		}
+
+		if ( false === strpos( $tail, '%%EOF' ) ) {
+			return new \WP_Error(
+				'mediupma_invalid_file_content',
+				__( 'File content does not match a valid PDF.', 'medianest-upload-manager' )
+			);
+		}
+
+		$detected = self::detect_mime( $abs_path );
+		if ( $detected && ! in_array( $detected, array( 'application/pdf', 'application/octet-stream' ), true ) ) {
 			return new \WP_Error(
 				'mediupma_invalid_file_content',
 				__( 'File content does not match a valid PDF.', 'medianest-upload-manager' )
@@ -250,30 +274,130 @@ final class File_Validator {
 	}
 
 	/**
-	 * Basic validation for audio/video files.
+	 * Validate audio/video files using magic bytes.
 	 *
 	 * @param string $abs_path Absolute file path.
 	 * @param string $mime     Expected MIME.
 	 * @return true|\WP_Error
 	 */
 	private static function validate_media_contents( $abs_path, $mime ) {
-		$detected = wp_check_filetype( basename( $abs_path ), array( basename( $abs_path ) => $mime ) );
-		if ( empty( $detected['type'] ) ) {
-			$filetype = wp_check_filetype( $abs_path, self::allowed_mimes() );
-			if ( empty( $filetype['type'] ) || $filetype['type'] !== $mime ) {
-				return new \WP_Error(
-					'mediupma_invalid_file_content',
-					__( 'File content does not match an allowed media type.', 'medianest-upload-manager' )
-				);
-			}
-		}
-
 		$size = filesize( $abs_path );
-		if ( false === $size || $size <= 0 ) {
+		if ( false === $size || $size < 12 ) {
 			return new \WP_Error( 'mediupma_invalid_file', __( 'File is empty or unreadable.', 'medianest-upload-manager' ) );
 		}
 
+		$header = self::read_bytes( $abs_path, 16 );
+		if ( ! is_string( $header ) || strlen( $header ) < 12 ) {
+			return new \WP_Error( 'mediupma_invalid_file', __( 'Could not read uploaded file.', 'medianest-upload-manager' ) );
+		}
+
+		$ok = false;
+		if ( 'video/mp4' === $mime ) {
+			$ok = ( 'ftyp' === substr( $header, 4, 4 ) );
+		} elseif ( 'video/webm' === $mime ) {
+			$ok = ( "\x1A\x45\xDF\xA3" === substr( $header, 0, 4 ) );
+		} elseif ( 'audio/wav' === $mime ) {
+			$ok = ( 'RIFF' === substr( $header, 0, 4 ) && 'WAVE' === substr( $header, 8, 4 ) );
+		} elseif ( 'audio/mpeg' === $mime ) {
+			$ok = self::is_mp3_header( $header );
+		}
+
+		if ( ! $ok ) {
+			return new \WP_Error(
+				'mediupma_invalid_file_content',
+				__( 'File content does not match an allowed media type.', 'medianest-upload-manager' )
+			);
+		}
+
+		$detected = self::detect_mime( $abs_path );
+		if ( $detected && self::is_dangerous_mime( $detected ) ) {
+			return new \WP_Error(
+				'mediupma_invalid_file_content',
+				__( 'File content does not match an allowed media type.', 'medianest-upload-manager' )
+			);
+		}
+
 		return true;
+	}
+
+	/**
+	 * Read the first bytes of a file.
+	 *
+	 * @param string $abs_path Absolute path.
+	 * @param int    $length   Byte count.
+	 * @return string|false
+	 */
+	private static function read_bytes( $abs_path, $length ) {
+		$handle = fopen( $abs_path, 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+		if ( false === $handle ) {
+			return false;
+		}
+		$data = fread( $handle, (int) $length ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+		fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+		return $data;
+	}
+
+	/**
+	 * Detect MIME type with finfo when available.
+	 *
+	 * @param string $abs_path Absolute path.
+	 * @return string
+	 */
+	private static function detect_mime( $abs_path ) {
+		if ( function_exists( 'finfo_open' ) ) {
+			$finfo = finfo_open( FILEINFO_MIME_TYPE );
+			if ( $finfo ) {
+				$mime = finfo_file( $finfo, $abs_path );
+				finfo_close( $finfo );
+				if ( is_string( $mime ) && '' !== $mime ) {
+					return strtolower( $mime );
+				}
+			}
+		}
+
+		if ( function_exists( 'mime_content_type' ) ) {
+			$mime = mime_content_type( $abs_path );
+			if ( is_string( $mime ) && '' !== $mime ) {
+				return strtolower( $mime );
+			}
+		}
+
+		return '';
+	}
+
+	/**
+	 * Whether a detected MIME is an executable/script type.
+	 *
+	 * @param string $mime MIME type.
+	 * @return bool
+	 */
+	private static function is_dangerous_mime( $mime ) {
+		$dangerous = array(
+			'text/html',
+			'text/x-php',
+			'application/x-php',
+			'application/x-httpd-php',
+			'application/javascript',
+			'text/javascript',
+			'application/x-msdownload',
+		);
+		return in_array( $mime, $dangerous, true );
+	}
+
+	/**
+	 * Check MP3 ID3 tag or frame sync.
+	 *
+	 * @param string $header File header.
+	 * @return bool
+	 */
+	private static function is_mp3_header( $header ) {
+		if ( 0 === strpos( $header, 'ID3' ) ) {
+			return true;
+		}
+
+		$b0 = ord( $header[0] );
+		$b1 = ord( $header[1] );
+		return ( 0xFF === $b0 && 0xE0 === ( $b1 & 0xE0 ) );
 	}
 
 	/**

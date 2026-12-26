@@ -208,7 +208,7 @@ final class Settings {
 		$clean['enable_activity_log']           = ! empty( $input['enable_activity_log'] );
 		$clean['enable_rest_api']               = ! empty( $input['enable_rest_api'] );
 		$clean['enable_webhooks']               = ! empty( $input['enable_webhooks'] );
-		$clean['webhook_url']                   = esc_url_raw( (string) ( $input['webhook_url'] ?? '' ) );
+		$clean['webhook_url']                   = Hooks::sanitize_webhook_url( (string) ( $input['webhook_url'] ?? '' ) );
 		$clean['uninstall_delete_files']        = ! empty( $input['uninstall_delete_files'] );
 
 		foreach ( array( 'roles_upload', 'roles_import', 'roles_delete' ) as $role_key ) {
@@ -217,6 +217,7 @@ final class Settings {
 		}
 
 		self::clear_cache();
+		Capabilities::sync_access_caps();
 		return $clean;
 	}
 
@@ -311,6 +312,7 @@ final class Settings {
 						<td>
 							<label><input type="checkbox" name="<?php echo esc_attr( self::OPTION_KEY ); ?>[enable_webhooks]" value="1" <?php checked( $s['enable_webhooks'] ); ?> /> <?php esc_html_e( 'Send webhook on upload/import/delete', 'medianest-upload-manager' ); ?></label><br />
 							<input name="<?php echo esc_attr( self::OPTION_KEY ); ?>[webhook_url]" type="url" class="large-text" value="<?php echo esc_attr( (string) $s['webhook_url'] ); ?>" placeholder="https://example.com/webhook" />
+							<p class="description"><?php esc_html_e( 'Only public HTTP or HTTPS URLs are allowed. Local and private network addresses are blocked.', 'medianest-upload-manager' ); ?></p>
 						</td>
 					</tr>
 					<?php foreach ( array( 'roles_upload' => __( 'Roles: Upload', 'medianest-upload-manager' ), 'roles_import' => __( 'Roles: Import', 'medianest-upload-manager' ), 'roles_delete' => __( 'Roles: Delete', 'medianest-upload-manager' ) ) as $role_field => $label ) : ?>

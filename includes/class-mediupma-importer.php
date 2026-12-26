@@ -80,16 +80,16 @@ final class Importer {
 			$destination = sanitize_key( (string) $options['destination'] );
 		}
 
-		$attachment_path = $abs;
-		$attachment_url  = Paths::url_from_relative( $relative );
+		$moved = self::move_to_wp_uploads( $abs, basename( $abs ) );
+		if ( is_wp_error( $moved ) ) {
+			return $moved;
+		}
+
+		$attachment_path = $moved['path'];
+		$attachment_url  = $moved['url'];
 
 		if ( 'wp_standard' === $destination ) {
-			$moved = self::move_to_wp_uploads( $abs, basename( $abs ) );
-			if ( is_wp_error( $moved ) ) {
-				return $moved;
-			}
-			$attachment_path = $moved['path'];
-			$attachment_url  = $moved['url'];
+			wp_delete_file( $abs );
 		}
 
 		$title = pathinfo( $abs, PATHINFO_FILENAME );
@@ -102,7 +102,7 @@ final class Importer {
 			'post_title'     => $title,
 			'post_content'   => '',
 			'post_status'    => 'inherit',
-			'guid'           => is_wp_error( $attachment_url ) ? '' : $attachment_url,
+			'guid'           => $attachment_url,
 		);
 
 		$attachment = Hooks::import_attachment_args( $attachment, $relative );
@@ -120,6 +120,7 @@ final class Importer {
 			wp_update_attachment_metadata( $attachment_id, $metadata );
 		}
 
+		Tree::remember_import( $relative, $attachment_id );
 		Hooks::after_import( $attachment_id, $relative );
 
 		self::maybe_schedule_staging_delete( $relative );
@@ -181,7 +182,99 @@ final class Importer {
 	}
 
 	/**
-	 * Move file to standard WordPress uploads directory.
+	 * Copy already-imported staging attachments into public Media Library folders.
+	 *
+	 * Staging files are private, so attachments must not keep pointing at them.
+	 *
+	 * @return void
+	 */
+	public static function relocate_imported_attachments() {
+		if ( get_option( 'mediupma_attachments_relocated', false ) ) {
+			return;
+		}
+
+		$map = get_option( Tree::IMPORT_MAP_OPTION, array() );
+		if ( ! is_array( $map ) || empty( $map ) ) {
+			$map = array();
+			$attachment_ids = get_posts(
+				array(
+					'post_type'              => 'attachment',
+					'post_status'            => 'inherit',
+					'posts_per_page'         => 500,
+					'fields'                 => 'ids',
+					'no_found_rows'          => true,
+					'update_post_term_cache' => false,
+					// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- One-time relocation of imported staging files.
+					'meta_key'               => Paths::SOURCE_META_KEY,
+				)
+			);
+			foreach ( $attachment_ids as $attachment_id ) {
+				$source = get_post_meta( (int) $attachment_id, Paths::SOURCE_META_KEY, true );
+				if ( is_string( $source ) && '' !== $source ) {
+					$map[ $source ] = array( 'attachmentId' => (int) $attachment_id );
+				}
+			}
+		}
+
+		$folder  = Paths::folder_name();
+		$uploads = wp_upload_dir( null, false );
+		$basedir = empty( $uploads['error'] ) ? wp_normalize_path( $uploads['basedir'] ) : '';
+		$pending = false;
+
+		foreach ( $map as $relative => $entry ) {
+			$attachment_id = isset( $entry['attachmentId'] ) ? (int) $entry['attachmentId'] : 0;
+			if ( $attachment_id <= 0 || 'attachment' !== get_post_type( $attachment_id ) ) {
+				continue;
+			}
+
+			$attached          = wp_normalize_path( (string) get_post_meta( $attachment_id, '_wp_attached_file', true ) );
+			$relative_attached = $attached;
+			if ( '' !== $basedir && 0 === stripos( $attached, $basedir ) ) {
+				$relative_attached = ltrim( substr( $attached, strlen( $basedir ) ), '/' );
+			}
+
+			$in_staging = ( 0 === strpos( $relative_attached, $folder . '/' ) || $relative_attached === $folder || false !== stripos( $attached, '/' . $folder . '/' ) );
+			if ( ! $in_staging ) {
+				continue;
+			}
+
+			$abs = Paths::abs_path_from_relative( is_string( $relative ) ? $relative : basename( $relative_attached ) );
+			if ( is_wp_error( $abs ) || ! is_file( $abs ) ) {
+				$pending = true;
+				continue;
+			}
+
+			$moved = self::move_to_wp_uploads( $abs, basename( $abs ) );
+			if ( is_wp_error( $moved ) ) {
+				$pending = true;
+				continue;
+			}
+
+			update_attached_file( $attachment_id, $moved['path'] );
+			global $wpdb;
+			$wpdb->update(
+				$wpdb->posts,
+				array( 'guid' => $moved['url'] ),
+				array( 'ID' => $attachment_id ),
+				array( '%s' ),
+				array( '%d' )
+			);
+			clean_post_cache( $attachment_id );
+
+			require_once ABSPATH . 'wp-admin/includes/image.php';
+			$metadata = wp_generate_attachment_metadata( $attachment_id, $moved['path'] );
+			if ( is_array( $metadata ) ) {
+				wp_update_attachment_metadata( $attachment_id, $metadata );
+			}
+		}
+
+		if ( ! $pending ) {
+			update_option( 'mediupma_attachments_relocated', 1, false );
+		}
+	}
+
+	/**
+	 * Copy file to standard WordPress uploads directory.
 	 *
 	 * @param string $abs_path Source absolute path.
 	 * @param string $filename Filename.
@@ -263,19 +356,25 @@ final class Importer {
 		Capabilities::require_ajax( 'import' );
 		check_ajax_referer( Admin::NONCE_ACTION, 'nonce' );
 
-		// phpcs:ignore WordPress.Security.NonceVerification.Missing
-		$relatives_raw = isset( $_POST['relatives'] ) ? wp_unslash( $_POST['relatives'] ) : array();
-		$relatives     = array();
+		$relatives = array();
 
-		if ( is_string( $relatives_raw ) ) {
-			$decoded = json_decode( $relatives_raw, true );
-			$relatives_raw = is_array( $decoded ) ? $decoded : array( $relatives_raw );
-		}
-
-		if ( is_array( $relatives_raw ) ) {
-			foreach ( $relatives_raw as $rel ) {
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- Nonce verified above.
+		if ( isset( $_POST['relatives'] ) && is_string( $_POST['relatives'] ) ) {
+			$decoded = json_decode( sanitize_textarea_field( wp_unslash( $_POST['relatives'] ) ), true );
+			$items   = is_array( $decoded ) ? $decoded : array( sanitize_text_field( wp_unslash( $_POST['relatives'] ) ) );
+			foreach ( $items as $rel ) {
+				if ( ! is_scalar( $rel ) ) {
+					continue;
+				}
 				$rel = sanitize_text_field( (string) $rel );
 				if ( '' !== $rel ) {
+					$relatives[] = $rel;
+				}
+			}
+		} elseif ( isset( $_POST['relatives'] ) && is_array( $_POST['relatives'] ) ) {
+			$items = map_deep( wp_unslash( $_POST['relatives'] ), 'sanitize_text_field' );
+			foreach ( $items as $rel ) {
+				if ( is_string( $rel ) && '' !== $rel ) {
 					$relatives[] = $rel;
 				}
 			}

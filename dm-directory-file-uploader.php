@@ -2,7 +2,7 @@
 /**
  * Plugin Name: MediaNest Upload Manager
  * Description: Upload files into a dedicated uploads subfolder, browse the directory structure in wp-admin, and import files into the Media Library.
- * Version: 2.0.0
+ * Version: 2.0.1
  * Author: DilipMorhavadiya
  * Author URI:  https://profiles.wordpress.org/dilip2615/
  * License: GPL-2.0-or-later
@@ -18,7 +18,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 if ( ! defined( 'MEDIUPMA_VERSION' ) ) {
-	define( 'MEDIUPMA_VERSION', '2.0.0' );
+	define( 'MEDIUPMA_VERSION', '2.0.1' );
 }
 
 if ( ! defined( 'MEDIUPMA_PLUGIN_BASENAME' ) ) {

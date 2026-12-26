@@ -335,6 +335,7 @@
         nonce: MEDIUPMA.nonce,
         targetSubdir: target,
         name: file.name,
+        uploadId: file.id,
       });
       if (!isPaused) setStatus(MEDIUPMA.i18n.uploading);
     });
@@ -424,7 +425,7 @@
         var fullSubdir = target ? (subdir ? target + "/" + subdir : target) : subdir;
 
         var formData = new FormData();
-        formData.append("action", "mediupma_frontend_upload");
+        formData.append("action", "mediupma_admin_upload");
         formData.append("nonce", MEDIUPMA.nonce);
         formData.append("targetSubdir", fullSubdir);
         formData.append("file", file);
